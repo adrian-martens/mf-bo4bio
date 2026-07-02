@@ -1,3 +1,5 @@
+from itertools import product
+
 import gpytorch
 import numpy as np
 import torch
@@ -8,6 +10,7 @@ from gpytorch.constraints import Interval
 from gpytorch.kernels import Kernel, RBFKernel, ScaleKernel
 from gpytorch.means import ConstantMean
 from scipy.stats import qmc
+from scipy.stats.qmc import Sobol
 
 import mfbo4bio.conditions_data as data
 
@@ -330,66 +333,140 @@ def train_gp_model(
         raise ValueError("Choose the right model type")
 
 
-def sampling(
-    method="latin_hypercube",
+def _resolve_rng(seed):
+    if seed is None:
+        return np.random.default_rng()
+    if hasattr(seed, "integers"):
+        return seed
+    return np.random.default_rng(seed)
+
+
+def apply_feeding_constraints(samples, dimension_names, fidelity_value, constraints):
+    """Apply MTP/MBR/PILOT feeding constraints to a sample batch."""
+    feeding_dims = constraints.get("feeding_dims", [])
+    feeding_max = constraints.get("feeding_max", 0)
+    feeding_indices = [
+        dimension_names.index(d) for d in feeding_dims if d in dimension_names
+    ]
+
+    if fidelity_value == 0:
+        mtp_mode = constraints.get("mtp_feed_mode", "none")
+        for d in feeding_dims:
+            idx = dimension_names.index(d)
+            if d == "feeding2" and mtp_mode == "fixed_max":
+                samples[:, idx] = feeding_max
+            elif d == "feeding2" and mtp_mode == "variable":
+                pass
+            else:
+                samples[:, idx] = 0
+    elif feeding_indices:
+        feed_vals = np.sum(samples[:, feeding_indices], axis=1, keepdims=True)
+        over = feed_vals > feeding_max
+        scale = np.where(over, feeding_max / np.maximum(feed_vals, 1e-12), 1.0)
+        samples[:, feeding_indices] *= scale
+
+    return samples
+
+
+def factorial(
     dimensions_dict={},
     num_samples=10,
     constraints=None,
-    seed=None,
+    rng=None,
     fidelity_distribution=None,
 ):
-    """
-    Generate samples using a specified sampling method in a mixed-dimensional space.
+    """Generate a 3-level full factorial design over process dimensions."""
+    if rng is None:
+        rng = np.random.default_rng()
 
-    This function supports "latin_hypercube", "sobol", and "factorial" sampling
-    and can apply constraints
-    and control the distribution of fidelity levels in the generated samples.
+    dimension_names = list(dimensions_dict.keys())
+    other_dims = [d for d in dimension_names if d != "fidelity"]
 
-    Parameters
-    ----------
-    method : str, optional
-        Sampling method. Supports "latin_hypercube", "sobol", or "factorial".
-        Defaults to "latin_hypercube".
-    dimensions_dict : dict
-        A dictionary where keys are dimension names and values are tuples
-        specifying type ("continuous" or "discrete") and the range or values.
-    num_samples : int, optional
-        The total number of samples to generate. Defaults to 10.
-    constraints : dict, optional
-        A dictionary of constraints, e.g.,
-        {"feeding_max": 50, "feeding_dims": ["dim3", "dim4", "dim5"]}.
-        Defaults to None.
-    seed : int, optional
-        A random seed for reproducibility. Defaults to None.
-    fidelity_distribution : dict, optional
-        A dictionary specifying proportions for
-        `fidelity` values, e.g., {0: 0.5, 7: 0.2, 10: 0.3}.
-        This is used to ensure a specific number of samples at each fidelity level.
-        Defaults to None.
+    clone_values = None
+    factorial_dims = []
+    for dim in other_dims:
+        dtype, values = dimensions_dict[dim]
+        if dim == "clone":
+            clone_values = list(values)
+        elif dtype == "continuous":
+            factorial_dims.append(
+                (dim, [values[0], (values[0] + values[1]) / 2, values[1]])
+            )
+        elif dtype == "discrete":
+            factorial_dims.append((dim, list(values)))
+        else:
+            raise ValueError(f"Unsupported type in factorial: {dtype}")
 
-    Returns
-    -------
-    np.ndarray
-        An array of valid samples with the specified characteristics.
+    levels = [vals for _, vals in factorial_dims]
+    factorial_samples = np.array(list(product(*levels)))
+    rng.shuffle(factorial_samples)
 
-    Raises
-    ------
-    ValueError
-        If an unsupported `method` is provided,
-        if `fidelity` is not a discrete variable,
-        or if `fidelity_distribution` is not provided.
-    """
+    if fidelity_distribution is None:
+        raise ValueError("fidelity_distribution must be provided.")
 
-    supported_methods = {"latin_hypercube", "sobol", "factorial"}
-    if method not in supported_methods:
-        raise ValueError(f"Unsupported sampling method: {method}")
+    fidelity_values = list(fidelity_distribution.keys())
+    proportions = list(fidelity_distribution.values())
+    counts = {
+        f: int(round(num_samples * p)) for f, p in zip(fidelity_values, proportions)
+    }
 
+    total = sum(counts.values())
+    while total != num_samples:
+        k = max(counts, key=counts.get)
+        counts[k] += num_samples - total
+        total = sum(counts.values())
+
+    final_samples = []
+    for fidelity, count in counts.items():
+        if count == 0:
+            continue
+
+        repeats = count // len(factorial_samples) + 1
+        tiled = np.tile(factorial_samples, (repeats, 1))
+        rng.shuffle(tiled)
+        selected = tiled[:count]
+
+        full = np.zeros((count, len(dimension_names)))
+        for col_idx, (dim, _) in enumerate(factorial_dims):
+            full[:, dimension_names.index(dim)] = selected[:, col_idx]
+
+        if clone_values is not None:
+            clone_lhs = qmc.LatinHypercube(d=1, seed=rng).random(n=count)
+            clone_idx = (
+                np.floor(qmc.scale(clone_lhs, 0, len(clone_values)))
+                .astype(int)
+                .flatten()
+            )
+            clone_idx = np.clip(clone_idx, 0, len(clone_values) - 1)
+            full[:, dimension_names.index("clone")] = np.array(clone_values)[clone_idx]
+
+        full[:, dimension_names.index("fidelity")] = fidelity
+
+        if constraints:
+            full = apply_feeding_constraints(
+                full, dimension_names, fidelity, constraints
+            )
+
+        final_samples.append(full)
+
+    return np.vstack(final_samples)[:num_samples]
+
+
+def quasi_mc_methods(
+    method,
+    dimensions_dict={},
+    num_samples=10,
+    constraints=None,
+    rng=None,
+    fidelity_distribution=None,
+):
+    """Generate Latin hypercube or Sobol samples with fidelity distribution control."""
     if (
         "fidelity" not in dimensions_dict
         or dimensions_dict["fidelity"][0] != "discrete"
     ):
         raise ValueError(
-            "fidelity must be a discrete " "variable for distribution control."
+            "fidelity must be a discrete variable for distribution control."
         )
 
     if fidelity_distribution is None:
@@ -397,6 +474,7 @@ def sampling(
 
     dimension_names = list(dimensions_dict.keys())
     other_dims = [d for d in dimension_names if d != "fidelity"]
+    num_dimensions = len(other_dims)
 
     fidelity_values = list(fidelity_distribution.keys())
     fidelity_proportions = list(fidelity_distribution.values())
@@ -417,9 +495,13 @@ def sampling(
         if count == 0:
             continue
 
-        samples = _generate_base_samples(
-            method=method, n=count, d=len(other_dims), seed=seed
-        )
+        if method == "latin_hypercube":
+            sampler = qmc.LatinHypercube(d=num_dimensions, seed=rng)
+        elif method == "sobol":
+            sampler = Sobol(d=num_dimensions, scramble=True, seed=rng)
+        else:
+            raise ValueError(f"Unsupported QMC method: {method}")
+        base_samples = sampler.random(n=count)
 
         scaled_samples = np.zeros((count, len(dimension_names)))
 
@@ -433,31 +515,17 @@ def sampling(
                     scaled_samples[:, dim_idx] = float(low)
                 else:
                     scaled_samples[:, dim_idx] = qmc.scale(
-                        samples[:, [i]], low, high
+                        base_samples[:, [i]], low, high
                     ).flatten()
             elif dim_type == "discrete":
                 allowed_values = np.array(dim_values)
-                if method == "factorial":
-                    # Factorial generates only {0, 1}, which maps to the first and
-                    # last discrete value only. Use LHS stratification instead to
-                    # ensure all discrete values appear.
-                    lhs_seed = (
-                        seed
-                        if not hasattr(seed, "integers")
-                        else int(seed.integers(2**31))
+                indices = (
+                    np.floor(
+                        qmc.scale(base_samples[:, [i]], 0, len(allowed_values))
                     )
-                    lhs_col = qmc.LatinHypercube(d=1, seed=lhs_seed).random(n=count)
-                    indices = (
-                        np.floor(qmc.scale(lhs_col, 0, len(allowed_values)))
-                        .astype(int)
-                        .flatten()
-                    )
-                else:
-                    indices = (
-                        np.floor(qmc.scale(samples[:, [i]], 0, len(allowed_values)))
-                        .astype(int)
-                        .flatten()
-                    )
+                    .astype(int)
+                    .flatten()
+                )
                 indices = np.clip(indices, 0, len(allowed_values) - 1)
                 scaled_samples[:, dim_idx] = allowed_values[indices]
             else:
@@ -467,56 +535,64 @@ def sampling(
         scaled_samples[:, fidelity_index] = fidelity_value
 
         if constraints:
-            feeding_dims = constraints.get("feeding_dims", [])
-            feeding_max = constraints.get("feeding_max", 0)
-            if fidelity_value == 0:
-                mtp_mode = constraints.get("mtp_feed_mode", "none")
-                for dim in feeding_dims:
-                    if dim not in dimension_names:
-                        continue
-                    idx = dimension_names.index(dim)
-                    if dim == "feeding2" and mtp_mode == "fixed_max":
-                        scaled_samples[:, idx] = feeding_max
-                    elif dim == "feeding2" and mtp_mode == "variable":
-                        pass  # leave as sampled
-                    else:
-                        scaled_samples[:, idx] = 0
-            else:
-                feeding_indices = [
-                    dimension_names.index(dim)
-                    for dim in feeding_dims
-                    if dim in dimension_names
-                ]
-                if feeding_indices:
-                    feeding_values = np.sum(
-                        scaled_samples[:, feeding_indices], axis=1, keepdims=True
-                    )
-                    over = feeding_values > feeding_max
-                    scale = np.where(over, feeding_max / np.maximum(feeding_values, 1e-12), 1.0)
-                    scaled_samples[:, feeding_indices] *= scale
+            scaled_samples = apply_feeding_constraints(
+                scaled_samples, dimension_names, fidelity_value, constraints
+            )
 
         final_samples.append(scaled_samples)
 
     final_samples = np.vstack(final_samples)
-
     return final_samples[:num_samples]
 
 
-def _generate_base_samples(method, n, d, seed):
-    if method == "latin_hypercube":
-        return qmc.LatinHypercube(d=d, seed=seed).random(n=n)
-    if method == "sobol":
-        return qmc.Sobol(d=d, scramble=True, seed=seed).random(n=n)
-    if method == "factorial":
-        levels = np.array([0.0, 1.0], dtype=float)
-        mesh = np.array(np.meshgrid(*([levels] * d))).T.reshape(-1, d)
-        if hasattr(seed, "shuffle"):
-            seed.shuffle(mesh)
-        elif seed is not None:
-            np.random.default_rng(seed).shuffle(mesh)
-        reps = int(np.ceil(n / len(mesh)))
-        return np.tile(mesh, (reps, 1))[:n]
-    raise ValueError(f"Unsupported sampling method: {method}")
+def sampling(
+    method="latin_hypercube",
+    dimensions_dict={},
+    num_samples=10,
+    constraints=None,
+    seed=None,
+    fidelity_distribution=None,
+):
+    """
+    Generate samples using Latin hypercube, Sobol, or factorial design.
+
+    Supports mixed continuous/discrete dimensions, fidelity distribution control,
+    and feeding constraints (including MTP feed modes).
+  """
+    supported_methods = {"latin_hypercube", "sobol", "factorial"}
+    if method not in supported_methods:
+        raise ValueError(f"Unsupported sampling method: {method}")
+
+    if (
+        "fidelity" not in dimensions_dict
+        or dimensions_dict["fidelity"][0] != "discrete"
+    ):
+        raise ValueError(
+            "fidelity must be a discrete variable for distribution control."
+        )
+
+    if fidelity_distribution is None:
+        raise ValueError("fidelity_distribution must be provided.")
+
+    rng = _resolve_rng(seed)
+
+    if method in {"latin_hypercube", "sobol"}:
+        return quasi_mc_methods(
+            method,
+            dimensions_dict,
+            num_samples,
+            constraints,
+            rng,
+            fidelity_distribution,
+        )
+
+    return factorial(
+        dimensions_dict,
+        num_samples,
+        constraints,
+        rng,
+        fidelity_distribution,
+    )
 
 
 def standardize_mixed_tensor(X, X_mean, X_std, catergorical_dim=-1):

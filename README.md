@@ -39,7 +39,7 @@ The code is written in **Python 3.11** and includes:
 ├── src/mfbo4bio/                       # Core implementation of MF-BO framework
 │   ├── clone_creator.py                # Create varied clone parameter sets
 │   ├── conditions_data.py              # Store and manage clone parameters
-│   ├── industrial_methods.py           # Implement industrial baseline approaches
+│   ├── pipeline.py                     # Top-level BO and industrial runners
 │   ├── mfbo_GIBBON.py                  # MF-BO with GIBBON acquisition function
 │   ├── mfbo_qLogEI.py                  # MF-BO with qLogEI acquisition function
 │   ├── mfbo_qUCB.py                    # MF-BO with qUCB acquisition function
