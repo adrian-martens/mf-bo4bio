@@ -160,7 +160,7 @@ def run_bo_engine(config: RunConfig) -> BORunResult:
         fidelity_levels = [0, exp_cfg.mbr_level, 10]
 
         for iteration in range(bo_cfg.n_iterations):
-            cost_exceeded = state.cumulative_cost_list[-1] >= 40000
+            cost_exceeded = state.cumulative_cost_list[-1] >= 32000
 
             bounds = build_bounds(
                 x_mean, x_std, len(process_parameters.keys()), dtype=dtype
