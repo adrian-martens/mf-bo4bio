@@ -4,7 +4,7 @@ feeding_max = 50
 
 reactor_list = {0: "MTP", 7: "MBR", 10: "PILOT"}
 
-noise_level = {"MTP": 15e-2, "MBR": 1e-5, "PILOT": 0}
+noise_level = {"MTP": 1.5e-1, "MBR": 5e-3, "PILOT": 5e-3}
 
 process_parameters_alpha = {
     "celltype_1": {
