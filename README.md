@@ -27,25 +27,42 @@ The code is written in **Python 3.11** and includes:
 
 ```
 .
-├── results/                            # Results presented in the paper
+├── explanation.md                      # Detailed description of each module in src/mfbo4bio
 ├── notebooks/                          # Jupyter notebooks for visualization and demonstration
+│   ├── cell_parameters.py              # Shared cell/clone parameter definitions used by notebooks
 │   ├── cho_model_showcase.ipynb        # Simulation showcase of CHO model
+│   ├── clone_distribution_plot.ipynb   # Visualize clone parameter distributions
 │   ├── graphs.ipynb                    # Script to generate figures for the paper
 │   └── performance_plots.ipynb         # Analyze results and create performance plots
+├── results_fixed-feeding-MTP/          # Results: fixed-feeding MTP scenario
+├── results_flexible-feeding-MTP/       # Results: flexible-feeding MTP scenario
+├── results_no-feeding-MTP/             # Results: no-feeding MTP scenario
 ├── run/                                # Scripts to run experiments in parallel
 │   ├── run_all_bo_scenarios.py         # Run all BO test scenarios in parallel
 │   ├── run_industrial_scenarios.py     # Run industrial scenario experiments
 │   └── run_single_bo_scenario.py       # Helper script to run a single BO scenario
 ├── src/mfbo4bio/                       # Core implementation of MF-BO framework
+│   ├── bo_core/                        # Core BO loop
+│   │   ├── acquisition.py              # Acquisition function construction
+│   │   ├── candidate_generation.py     # Candidate proposal and optimization
+│   │   ├── engine.py                   # Main BO iteration loop
+│   │   ├── fidelity_selection.py       # Cross-fidelity scoring
+│   │   └── state.py                    # Mutable run state tracking
 │   ├── clone_creator.py                # Create varied clone parameter sets
 │   ├── conditions_data.py              # Store and manage clone parameters
-│   ├── pipeline.py                     # Top-level BO and industrial runners
+│   ├── config.py                       # Typed configuration dataclasses
 │   ├── mfbo_GIBBON.py                  # MF-BO with GIBBON acquisition function
 │   ├── mfbo_qLogEI.py                  # MF-BO with qLogEI acquisition function
 │   ├── mfbo_qUCB.py                    # MF-BO with qUCB acquisition function
 │   ├── optimization.py                 # Custom grid search optimization routines
+│   ├── pipeline.py                     # Top-level BO and industrial runners
+│   ├── presets.py                      # Frozen preset configurations for batch runs
+│   ├── randomness.py                   # Deterministic seed management
+│   ├── results.py                      # Output path management and JSON serialization
 │   ├── utils.py                        # General helper functions
+│   ├── validation.py                   # Input data guards
 │   └── virtual_lab.py                  # Bioprocess simulation code
+├── tests/                              # Unit and regression tests
 ├── .gitignore                          # Git ignore rules
 ├── .pre-commit-config.yaml             # Pre-commit hook configuration
 ├── LICENSE                             # MIT license
@@ -60,19 +77,36 @@ The code is written in **Python 3.11** and includes:
 
 ## Installation
 
+This project uses [uv](https://docs.astral.sh/uv/) for dependency management.
+
 1. Clone the repository:
 
    ```bash
    git clone https://github.com/adrian-martens/mf-bo4bio.git
-   cd mf-bo4vio
+   cd mf-bo4bio
    ```
 
-2. Create a virtual environment and install dependencies:
+2. Install dependencies and the `mfbo4bio` package (editable) into a `.venv`:
+
+   ```bash
+   uv sync
+   ```
+
+   Alternatively, using `pip`:
 
    ```bash
    python -m venv .venv
-   source venv/bin/activate    # On Linux/Mac
-   venv\Scripts\activate       # On Windows
+   source .venv/bin/activate    # On Linux/Mac
+   .venv\Scripts\activate       # On Windows
+   pip install -e .
+   ```
+
+   Or, using `conda`:
+
+   ```bash
+   conda create -n mfbo4bio python=3.11
+   conda activate mfbo4bio
+   pip install -r requirements.txt
    pip install -e .
    ```
 
@@ -88,8 +122,8 @@ All runs are executed in parallel.
 Run **all Bayesian Optimization (BO) scenarios**:
 
 ```bash
-python run/run_all_bo_scenarios.py      # for the BO workflow
-python run/run_industrial_scenarios.py  # for the insustrial comparison scenario
+uv run python run/run_all_bo_scenarios.py      # for the BO workflow
+uv run python run/run_industrial_scenarios.py  # for the industrial comparison scenario
 ```
 
 ### 2. Reproducing Figures
@@ -98,11 +132,12 @@ Notebooks for visualization and figure creation are provided in `notebooks/`.
 For example, to recreate the figures from the paper:
 
 ```bash
-jupyter notebook notebooks/graphs.ipynb
+uv run jupyter lab notebooks/graphs.ipynb
 ```
 
 Other useful notebooks:
 * `cho_model_showcase.ipynb` – showcase of the CHO model simulation
+* `clone_distribution_plot.ipynb` – visualize clone parameter distributions
 * `performance_plots.ipynb` – performance analysis and plotting
 
 ---
